@@ -1,0 +1,4 @@
+# The baseline can downgrade truth/safety failures to warnings.
+# Changes to it require explicit human approval — an agent must never
+# effectively self-approve by editing the baseline. See docs/REVIEW_PROTOCOL.md.
+agentsurface.baseline.json @nickhilster

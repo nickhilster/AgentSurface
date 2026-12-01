@@ -5,8 +5,10 @@ import { extractContentBoundary, htmlToMarkdown } from "../lib/htmlToMarkdown.js
 import { assertModelVersion } from "../lib/modelVersion.js";
 import { OWNERSHIP_HEADER_PREFIX } from "../lib/ownership.js";
 import { resolveCanonicalDestination } from "../lib/destinations.js";
+import { findBaselineEntry, isExpired, loadBaseline, toBaselineRef, type BaselineEntry } from "../lib/baseline.js";
+import { ownerHintForCheck, severityForCheck, suggestedFixForCheck } from "../lib/severity.js";
 import type { EntityRecord, RouteRecord } from "../types/model.js";
-import type { ValidationRecord } from "../types/validation.js";
+import type { Severity, ValidationRecord } from "../types/validation.js";
 
 export interface ValidateOptions {
   repoRoot: string;
@@ -19,12 +21,21 @@ export interface ValidateOptions {
    * pass — see §1.5.
    */
   acknowledgeNoServer?: boolean;
+  /** Clock override for baseline expiry — used by tests for determinism. */
+  now?: Date;
 }
 
 export interface ValidationFailure {
-  check: "route-parity" | "discovery-integrity" | "ownership-safety" | "drift" | "route-reachability" | "catalog-destination" | "capability-truthfulness";
+  check: "route-parity" | "discovery-integrity" | "ownership-safety" | "drift" | "route-reachability" | "catalog-destination" | "capability-truthfulness" | "baseline-config" | "baseline-expired";
   path: string;
   message: string;
+  severity?: Severity;
+  originalSeverity?: Severity;
+  explanation?: { expected?: string; found?: string };
+  suggestedFix?: string;
+  ownerHint?: string;
+  baselined?: boolean;
+  baseline?: { reason: string; owner: string; expiresAt: string; expired?: boolean };
 }
 
 /** A check that could not be completed — distinct from both pass and fail. See §1.4. */
@@ -34,12 +45,19 @@ export interface UncheckedRecord {
   reason: string;
 }
 
+export type ReviewDecision = "block" | "warn" | "pass";
+
 export interface ValidateResult {
   failures: ValidationFailure[];
   unchecked: UncheckedRecord[];
   records: ValidationRecord[];
   checkedGeneratedFiles: number;
   checkedDiscoveryLinks: number;
+  /** Review Protocol v1: unchecked grouped for human triage. */
+  unknownQueue: UncheckedRecord[];
+  baseline: { active: BaselineEntry[]; expired: BaselineEntry[]; orphaned: BaselineEntry[] };
+  severityCounts: { blocking: number; warning: number; info: number; baselined: number };
+  review: ReviewDecision;
 }
 
 export async function runValidate(opts: ValidateOptions): Promise<ValidateResult> {
@@ -283,22 +301,98 @@ export async function runValidate(opts: ValidateOptions): Promise<ValidateResult
     });
   }
 
-  return { failures, unchecked, records: toValidationRecords(failures, unchecked), checkedGeneratedFiles: generatedFiles.length, checkedDiscoveryLinks };
+  // --- Review Protocol v1: severity, baseline, unknown queue ---
+  const now = opts.now ?? new Date();
+  const baselineLoad = loadBaseline(opts.repoRoot);
+  const activeBaseline: BaselineEntry[] = [];
+  const expiredBaseline: BaselineEntry[] = [];
+  if (baselineLoad.malformed) {
+    failures.push({ check: "baseline-config", path: "agentsurface.baseline.json", message: baselineLoad.malformed });
+  }
+  const expiredAuditRecords: ValidationRecord[] = [];
+  // Collision guard: one baseline entry must match at most one failure.
+  // A key matching multiple failures is NOT downgraded — that would be a
+  // silent over-broadening of the baseline.
+  const matchCount = new Map<string, number>();
+  for (const f of failures) matchCount.set(`${f.check} ${f.path}`, (matchCount.get(`${f.check} ${f.path}`) ?? 0) + 1);
+  const collidedKeys = new Set([...matchCount.entries()].filter(([, n]) => n > 1).map(([k]) => k));
+  if (!baselineLoad.malformed && baselineLoad.entries.some((e) => collidedKeys.has(`${e.check} ${e.path}`))) {
+    failures.push({ check: "baseline-config", path: "agentsurface.baseline.json", message: "a baseline entry matches multiple failures with the same check and path; refusing to downgrade any of them — add a more specific resolution" });
+  }
+  const matchedEntryKeys = new Set<string>();
+  for (const failure of failures) {
+    const originalSeverity = severityForCheck(failure.check);
+    failure.severity = originalSeverity;
+    failure.originalSeverity = originalSeverity;
+    failure.suggestedFix = suggestedFixForCheck(failure.check);
+    failure.ownerHint = ownerHintForCheck(failure.check);
+    failure.explanation = { expected: "source, model and generated output agree", found: failure.message };
+    const entry = baselineLoad.malformed ? undefined : findBaselineEntry(baselineLoad.entries, failure.check, failure.path);
+    if (!entry || collidedKeys.has(`${failure.check} ${failure.path}`)) continue;
+    matchedEntryKeys.add(`${entry.check} ${entry.path}`);
+    if (isExpired(entry, now)) {
+      if (!expiredBaseline.includes(entry)) expiredBaseline.push(entry);
+      failure.baselined = false;
+      failure.baseline = toBaselineRef(entry, true);
+      // Original severity is restored (above). This info record is audit
+      // only — not a second blocking failure. See REVIEW_PROTOCOL (d).
+      expiredAuditRecords.push({
+        check: "baseline-expired", path: failure.path, status: "fail", severity: "info",
+        detail: `baseline for ${failure.check} ${failure.path} expired at ${entry.expiresAt} (owner: ${entry.owner}, reason: ${entry.reason})`,
+        suggestedFix: suggestedFixForCheck("baseline-expired"), ownerHint: entry.owner,
+        baseline: toBaselineRef(entry, true),
+      });
+    } else {
+      if (!activeBaseline.includes(entry)) activeBaseline.push(entry);
+      failure.baselined = true;
+      failure.baseline = toBaselineRef(entry, false);
+      if (failure.severity === "blocking") failure.severity = "warning";
+    }
+  }
+  const orphanedBaseline = baselineLoad.malformed ? [] : baselineLoad.entries.filter((e) => !matchedEntryKeys.has(`${e.check} ${e.path}`));
+  for (const entry of orphanedBaseline) {
+    expiredAuditRecords.push({
+      check: "baseline-orphaned", path: entry.path, status: "unchecked", severity: "info",
+      detail: `baseline entry for ${entry.check} ${entry.path} matched no failure — the underlying issue may be fixed; remove or renew the entry (owner: ${entry.owner})`,
+      suggestedFix: "Remove the orphaned baseline entry, or fix the matching if the failure path changed.", ownerHint: entry.owner,
+      baseline: toBaselineRef(entry, isExpired(entry, now)),
+    });
+  }
+  const severityCounts = {
+    blocking: failures.filter((f) => f.severity === "blocking").length,
+    warning: failures.filter((f) => f.severity === "warning").length,
+    info: failures.filter((f) => f.severity === "info").length,
+    baselined: failures.filter((f) => f.baselined).length,
+  };
+  const review: ReviewDecision = severityCounts.blocking > 0 ? "block"
+    : severityCounts.warning > 0 || severityCounts.baselined > 0 || expiredBaseline.length > 0 ? "warn" : "pass";
+  const records = [...toValidationRecords(failures, unchecked), ...expiredAuditRecords];
+
+  return {
+    failures, unchecked, records,
+    checkedGeneratedFiles: generatedFiles.length, checkedDiscoveryLinks,
+    unknownQueue: unchecked, baseline: { active: activeBaseline, expired: expiredBaseline, orphaned: orphanedBaseline },
+    severityCounts, review,
+  };
 }
 
-const VALIDATION_CHECKS = ["route-parity", "discovery-integrity", "ownership-safety", "drift", "route-reachability", "catalog-destination", "capability-truthfulness"] as const;
+const VALIDATION_CHECKS = ["route-parity", "discovery-integrity", "ownership-safety", "drift", "route-reachability", "catalog-destination", "capability-truthfulness", "baseline-config"] as const;
 
 function toValidationRecords(failures: ValidationFailure[], unchecked: UncheckedRecord[]): ValidationRecord[] {
   const records: ValidationRecord[] = [];
   for (const check of VALIDATION_CHECKS) {
     const checkFailures = failures.filter((failure) => failure.check === check);
     const checkUnchecked = unchecked.filter((record) => record.check === check);
-    for (const failure of checkFailures) records.push({ check, path: failure.path, status: "fail", detail: failure.message });
-    for (const record of checkUnchecked) records.push({ check, path: record.path, status: "unchecked", detail: "check could not be completed; error details omitted" });
+    for (const failure of checkFailures) records.push({
+      check, path: failure.path, status: "fail", detail: failure.message,
+      severity: failure.severity, originalSeverity: failure.originalSeverity, suggestedFix: failure.suggestedFix, ownerHint: failure.ownerHint,
+      baselined: failure.baselined, baseline: failure.baseline,
+    });
+    for (const record of checkUnchecked) records.push({ check, path: record.path, status: "unchecked", detail: "check could not be completed; error details omitted", severity: "info" });
     if (checkFailures.length === 0 && checkUnchecked.length === 0 && check === "capability-truthfulness") {
-      records.push({ check, path: "*", status: "unchecked", detail: "capability truthfulness is not implemented; no pass is claimed" });
-    } else if (checkFailures.length === 0 && checkUnchecked.length === 0) {
-      records.push({ check, path: "*", status: "pass", detail: "all applicable records passed" });
+      records.push({ check, path: "*", status: "unchecked", detail: "capability truthfulness is not implemented; no pass is claimed", severity: "info" });
+    } else if (checkFailures.length === 0 && checkUnchecked.length === 0 && check !== "baseline-config") {
+      records.push({ check, path: "*", status: "pass", detail: "all applicable records passed", severity: "info" });
     }
   }
   return records;
@@ -309,13 +403,23 @@ export function writeValidationReport(repoRoot: string, result: ValidateResult):
   const path = join(dir, "validate-report.json");
   mkdirSync(dir, { recursive: true });
   const report = {
-    version: "0.1",
+    version: "0.2",
     generatedAt: new Date().toISOString(),
     records: result.records,
+    unknownQueue: result.unknownQueue,
+    baseline: result.baseline,
     summary: {
+      // v0.1 fields kept for backward compatibility
       pass: result.records.filter((record) => record.status === "pass").length,
       fail: result.records.filter((record) => record.status === "fail").length,
       unchecked: result.records.filter((record) => record.status === "unchecked").length,
+      // Review Protocol v1 fields
+      blocking: result.severityCounts.blocking,
+      warning: result.severityCounts.warning,
+      info: result.severityCounts.info,
+      baselined: result.severityCounts.baselined,
+      unknown: result.unknownQueue.length,
+      review: result.review,
     },
   };
   writeFileSync(path, JSON.stringify(report, null, 2) + "\n", "utf-8");

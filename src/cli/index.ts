@@ -88,11 +88,15 @@ async function main(): Promise<void> {
       if (format === "json") {
         console.log(JSON.stringify({
           records: result.records,
+          unknownQueue: result.unknownQueue,
+          baseline: result.baseline,
+          severityCounts: result.severityCounts,
+          review: result.review,
           checkedGeneratedFiles: result.checkedGeneratedFiles,
           checkedDiscoveryLinks: result.checkedDiscoveryLinks,
           reportPath: report.path,
         }, null, 2));
-        if (result.failures.length > 0) process.exitCode = 1;
+        if (result.review === "block") process.exitCode = 1;
         break;
       }
       console.log(`Checked ${result.checkedGeneratedFiles} generated file(s), ${result.checkedDiscoveryLinks} discovery link(s).`);
@@ -103,8 +107,9 @@ async function main(): Promise<void> {
         unchecked: result.records.filter((record) => record.status === "unchecked").length,
       };
       console.log(`Validation records: ${counts.pass} pass, ${counts.fail} fail, ${counts.unchecked} unchecked.`);
-      for (const record of result.records) console.log(`  [${record.status}] ${record.check} ${record.path}: ${record.detail}`);
-      if (result.failures.length > 0) process.exitCode = 1;
+      console.log(`Review: ${result.review} — ${result.severityCounts.blocking} blocking, ${result.severityCounts.warning} warning, ${result.severityCounts.baselined} baselined, ${result.unknownQueue.length} unknown.`);
+      for (const record of result.records) console.log(`  [${record.status}${record.severity ? "/" + record.severity : ""}${record.baselined ? "/baselined" : ""}] ${record.check} ${record.path}: ${record.detail}`);
+      if (result.review === "block") process.exitCode = 1;
       break;
     }
     case "diff": {
