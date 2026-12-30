@@ -240,6 +240,8 @@ Discovery must point only to existing, validated outputs. Readable content and c
 
 `llms.txt` is a discovery index for agent-readable content. It must not be treated as an action menu. A capability may appear there only when it has source-derived backing, is public and unauthenticated, has no side effects, and has a real validated representation. Use headings that distinguish structured data from actions.
 
+The projection follows the [llms.txt format](https://llmstxt.org/): a site-name H1 first, a concise summary, and sections with described links. The generated file belongs at the deployed site root as `/llms.txt`; a local file alone does not establish that a framework or host serves it. Only public Markdown files may be linked as Markdown alternates. Live validation must request `/llms.txt` and its local links from a built preview, reporting HTTP errors and fallback HTML as discovery failures. Lighthouse currently treats an absent file as optional, but flags server errors when fetching it; when AgentSurface generates the file, successful delivery is part of its own validation contract.
+
 ## Product discovery and matching
 
 ### Search behavior

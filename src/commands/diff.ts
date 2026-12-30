@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../config.js";
 import { assertModelVersion } from "../lib/modelVersion.js";
-import { checkOwned, OWNERSHIP_HEADER_PREFIX } from "../lib/ownership.js";
+import { checkOwned, isAgentSurfaceOwned } from "../lib/ownership.js";
 import { CapabilityRecord, RouteRecord } from "../types/model.js";
 import { projectLlmsTxt, projectPageArtifact, projectPublicRoutesManifest, routePathToGeneratedFile, type ProjectedArtifact } from "./generate.js";
 
@@ -90,7 +90,7 @@ export async function runDiff(opts: DiffOptions): Promise<DiffResult> {
   const proposedPaths = new Set([...pageArtifacts, ...baseArtifacts].map((artifact) => artifact.path));
   for (const file of listMarkdownFiles(pageRoot)) {
     if (proposedPaths.has(file) || uncertainPaths.has(file)) continue;
-    if (readFileSync(file, "utf-8").startsWith(OWNERSHIP_HEADER_PREFIX)) {
+    if (isAgentSurfaceOwned(readFileSync(file, "utf-8"))) {
       changes.delete.push({ path: file, detail: "AgentSurface-owned Markdown has no current eligible route projection" });
     }
   }

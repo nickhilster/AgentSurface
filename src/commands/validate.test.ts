@@ -157,6 +157,8 @@ describe("runValidate", () => {
     setUpConfig();
     setUpModel([aboutRoute]);
     setUpGeneratedPage("/about", MATCHING_MARKDOWN);
+    mkdirSync(join(repoRoot, "public"), { recursive: true });
+    writeFileSync(join(repoRoot, "public", "about.md"), MATCHING_MARKDOWN);
     // No "Markdown:" suffix anywhere — a plain, hand-authored, llmstxt.org v2 file.
     setUpLlmsTxt(`# Test Site\n\n> A hand-written summary.\n\n## Docs\n\n- [About](/about.md): the about page\n`);
 
@@ -164,6 +166,50 @@ describe("runValidate", () => {
 
     expect(result.checkedDiscoveryLinks).toBe(1);
     expect(result.failures.some((f) => f.check === "discovery-integrity")).toBe(false);
+  });
+
+  it("rejects a local llms.txt without its H1 first", async () => {
+    baseFixture();
+    setUpLlmsTxt(ownershipHeader("old model") + "# Test Site\n");
+    const result = await runValidate({ repoRoot, acknowledgeNoServer: true });
+    expect(result.failures).toContainEqual(expect.objectContaining({ check: "discovery-integrity", path: "/llms.txt" }));
+  });
+
+  it("rejects a Markdown link that exists only in AgentSurface's internal directory", async () => {
+    baseFixture();
+    const result = await runValidate({ repoRoot, acknowledgeNoServer: true });
+    expect(result.failures).toContainEqual(expect.objectContaining({ check: "discovery-integrity", path: "/about.md" }));
+  });
+
+  it("fails when the preview serves a 500 for /llms.txt", async () => {
+    baseFixture();
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) =>
+      new Response(String(input).endsWith("/llms.txt") ? "error" : MATCHING_HTML,
+        { status: String(input).endsWith("/llms.txt") ? 500 : 200 })));
+    const result = await runValidate({ repoRoot, serverBaseUrl: "http://localhost:3000" });
+    expect(result.failures).toContainEqual(expect.objectContaining({ check: "discovery-integrity", path: "/llms.txt", message: expect.stringContaining("500") }));
+  });
+
+  it("rejects a preview SPA fallback at /llms.txt and an unavailable listed page", async () => {
+    baseFixture();
+    setUpLlmsTxt("# Test Site\n\n## Pages\n\n- [Missing](/missing)\n");
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/llms.txt") return new Response("<html>fallback</html>", { status: 200, headers: { "content-type": "text/html" } });
+      if (path === "/missing") return new Response("Not Found", { status: 404 });
+      return new Response(MATCHING_HTML, { status: 200 });
+    }));
+    const result = await runValidate({ repoRoot, serverBaseUrl: "http://localhost:3000" });
+    expect(result.failures).toContainEqual(expect.objectContaining({ check: "discovery-integrity", path: "/llms.txt" }));
+    expect(result.failures).toContainEqual(expect.objectContaining({ check: "discovery-integrity", path: "/missing" }));
+  });
+
+  it("detects a stale but valid llms.txt on the preview", async () => {
+    baseFixture();
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) =>
+      new Response(String(input).endsWith("/llms.txt") ? "# Old Site\n" : MATCHING_HTML, { status: 200 })));
+    const result = await runValidate({ repoRoot, serverBaseUrl: "http://localhost:3000" });
+    expect(result.failures).toContainEqual(expect.objectContaining({ check: "discovery-integrity", path: "/llms.txt", message: expect.stringContaining("differs") }));
   });
 
   // --- §1.8: model version is checked before use ---

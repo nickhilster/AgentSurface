@@ -61,6 +61,9 @@ export function validateConfig(value: unknown): AgentSurfaceConfig {
   const markdownDir = markdownDirValue === undefined
     ? undefined
     : normalizeRelativeDirectory(markdownDirValue, "output.markdownDir");
+  if (markdownDir && markdownDir !== outputDir && !markdownDir.startsWith(outputDir + "/")) {
+    throw new Error("output.markdownDir must be inside output.dir so Markdown links are publicly served.");
+  }
   const overwriteHumanOwned = ownershipInput.overwriteHumanOwned ?? DEFAULT_CONFIG.ownership.overwriteHumanOwned;
   if (typeof overwriteHumanOwned !== "boolean") throw new Error("ownership.overwriteHumanOwned must be a boolean.");
 

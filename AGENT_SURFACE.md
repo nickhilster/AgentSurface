@@ -22,6 +22,7 @@ Inspect:
 - how an individual entity maps to its real detail route;
 - existing search/filter behavior, pagination, caching, freshness, locale, and market rules;
 - existing agent instructions and generated-file ownership rules.
+- the deployed static/public root and whether `/llms.txt` already exists.
 
 Use source code, schemas, tests, and local behavior as evidence. Do not infer product data from labels or invent a new backend because the source is unfamiliar.
 
@@ -77,6 +78,7 @@ Run the target repository's relevant tests, build, and lint checks. Start a loca
 - empty, unsupported, missing, or stale data is represented honestly;
 - public/private boundaries still hold;
 - the existing human experience still builds and works.
+- if using AgentSurface's `llms.txt` projection, the built preview serves `/llms.txt` successfully with the site title, concise summary, and working public links. Configure `output.dir` as the site's deployed public root, and put `output.markdownDir` inside it when publishing Markdown mirrors.
 
 If the `agentsurface` CLI is available, run validation after the change:
 

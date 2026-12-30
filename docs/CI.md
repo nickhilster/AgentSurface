@@ -17,6 +17,10 @@ Tier 2 runs only when it receives an explicit preview URL. Supply one as the
 Network failures remain unchecked. Canonical route failures and other truth or safety
 failures fail the job. Live Markdown drift is reported but does not fail by default. Set
 `strict_drift` on a manual run, or `AGENTSURFACE_STRICT_DRIFT=true`, to make drift fail.
+Tier 2 also requests `/llms.txt` at the preview root and checks its listed local URLs.
+An HTTP error, an HTML fallback, or a missing linked public file is a discovery failure.
+Tier 1 can check the local file and public Markdown targets, but cannot establish
+whether the deployment serves them.
 
 To use this workflow in a website repository:
 
