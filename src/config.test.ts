@@ -19,6 +19,12 @@ describe("AgentSurface output configuration", () => {
     expect(loadConfig(repoRoot).output).toEqual({ dir: "public", markdownDir: "public/agentsurface/pages" });
   });
 
+  it("rejects Markdown output outside the public root", () => {
+    repoRoot = mkdtempSync(join(tmpdir(), "agentsurface-config-private-markdown-"));
+    writeConfig(repoRoot, { ...DEFAULT_CONFIG, output: { dir: "public", markdownDir: "private/pages" } });
+    expect(() => loadConfig(repoRoot)).toThrow(/output\.markdownDir.*inside output\.dir/);
+  });
+
   it("loadConfigDefaultsExistingFields", () => {
     repoRoot = mkdtempSync(join(tmpdir(), "agentsurface-config-legacy-"));
     mkdirSync(join(repoRoot, ".agentsurface"), { recursive: true });

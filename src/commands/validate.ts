@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { loadConfig } from "../config.js";
 import { extractContentBoundary, htmlToMarkdown } from "../lib/htmlToMarkdown.js";
 import { assertModelVersion } from "../lib/modelVersion.js";
@@ -125,31 +125,88 @@ export async function runValidate(opts: ValidateOptions): Promise<ValidateResult
     }
   }
 
-  // --- Discovery integrity: llms.txt links must resolve to real generated files ---
+  // --- Discovery integrity: validate the published index, not just a local file ---
   const llmsTxtPath = join(opts.repoRoot, config.output.dir, "llms.txt");
   let checkedDiscoveryLinks = 0;
   if (existsSync(llmsTxtPath)) {
     const llmsTxt = readFileSync(llmsTxtPath, "utf-8");
-    // llmstxt.org v2 link entries are "[name](url)", optionally followed by ": notes".
-    // Only entries pointing at a .md path are discovery links to a generated alternate;
-    // this must parse any spec-conformant file, including one AgentSurface did not
-    // generate itself, not just AgentSurface's own previous output format. See §1.7.
-    const mdRefs = [...llmsTxt.matchAll(/\[[^\]]*\]\(([^)\s]+\.md)\)/g)].map((m) => m[1]);
-    for (const ref of mdRefs) {
-      checkedDiscoveryLinks++;
-      const abs = config.output.markdownDir
-        ? resolve(opts.repoRoot, config.output.dir, "." + ref)
-        : join(generatedDir, ref === "/index.md" ? "index.md" : ref.replace(/^\//, ""));
-      if (!existsSync(abs)) {
-        failures.push({
-          check: "discovery-integrity",
-          path: ref,
-          message: `llms.txt references ${ref}, but ${abs} does not exist`,
-        });
+    const indexPath = "/llms.txt";
+    if (!isLlmsTxtFormat(llmsTxt)) {
+      failures.push({ check: "discovery-integrity", path: indexPath, message: "llms.txt must begin with a non-empty H1 project or site title" });
+    }
+    const baseLine = llmsTxt.match(/^Base URL: (\S+)\s*$/m)?.[1];
+    let linkBase: URL;
+    try { linkBase = new URL(baseLine ?? "https://agentsurface.local/llms.txt"); }
+    catch {
+      failures.push({ check: "discovery-integrity", path: indexPath, message: "llms.txt Base URL is invalid" });
+      linkBase = new URL("https://agentsurface.local/llms.txt");
+    }
+    const publicRoot = resolve(opts.repoRoot, config.output.dir);
+    for (const ref of llmsTxt.matchAll(/^\s*-\s+\[[^\]]+\]\(([^)\s]+)\)/gm)) {
+      const target = ref[1];
+      let url: URL;
+      try { url = new URL(target, linkBase); }
+      catch {
+        failures.push({ check: "discovery-integrity", path: target, message: "llms.txt link is not a valid URL" });
+        continue;
+      }
+      if (url.protocol !== "https:" && url.protocol !== "http:") {
+        failures.push({ check: "discovery-integrity", path: target, message: "llms.txt link must use HTTP(S)" });
+        continue;
+      }
+      const local = (target.startsWith("/") && !target.startsWith("//")) ||
+        (!/^[a-z][a-z\d+.-]*:/i.test(target) && !target.startsWith("//") && linkBase.hostname === "agentsurface.local") ||
+        config.site.hostnames.includes(url.hostname);
+      if (!local) continue;
+      let path: string;
+      try { path = decodeURIComponent(url.pathname); }
+      catch {
+        failures.push({ check: "discovery-integrity", path: target, message: "llms.txt link has invalid URL encoding" });
+        continue;
+      }
+      if (path.toLowerCase().endsWith(".md")) {
+        const abs = resolve(publicRoot, "." + path);
+        const rel = relative(publicRoot, abs);
+        checkedDiscoveryLinks++;
+        if (rel.startsWith("..") || isAbsolute(rel) || !existsSync(abs)) {
+          failures.push({ check: "discovery-integrity", path: target, message: "llms.txt Markdown link is not a publicly served file" });
+        }
+      } else if (opts.serverBaseUrl) {
+        checkedDiscoveryLinks++;
+      }
+      if (opts.serverBaseUrl) {
+        try {
+          const response = await fetch(new URL(url.pathname + url.search, opts.serverBaseUrl));
+          if (!response.ok) failures.push({ check: "discovery-integrity", path: target, message: `llms.txt link returned HTTP ${response.status}` });
+          else if (path.toLowerCase().endsWith(".md") && response.headers.get("content-type")?.includes("text/html")) {
+            failures.push({ check: "discovery-integrity", path: target, message: "llms.txt Markdown link was served as HTML" });
+          }
+        } catch {
+          unchecked.push({ check: "discovery-integrity", path: target, reason: "request could not be completed; URL and error details omitted" });
+        }
       }
     }
   } else {
-    failures.push({ check: "discovery-integrity", path: `/${config.output.dir === "." ? "" : config.output.dir + "/"}llms.txt`, message: `${llmsTxtPath} does not exist` });
+    failures.push({ check: "discovery-integrity", path: "/llms.txt", message: `${llmsTxtPath} does not exist` });
+  }
+  if (opts.serverBaseUrl) {
+    try {
+      const response = await fetch(new URL("/llms.txt", opts.serverBaseUrl));
+      if (!response.ok) {
+        failures.push({ check: "discovery-integrity", path: "/llms.txt", message: `published llms.txt returned HTTP ${response.status}` });
+      } else {
+        const published = await response.text();
+        if (!isLlmsTxtFormat(published)) {
+          failures.push({ check: "discovery-integrity", path: "/llms.txt", message: "published /llms.txt does not begin with a non-empty H1 title" });
+        } else if (existsSync(llmsTxtPath) && published.replace(/\r\n/g, "\n") !== readFileSync(llmsTxtPath, "utf-8").replace(/\r\n/g, "\n")) {
+          failures.push({ check: "discovery-integrity", path: "/llms.txt", message: "published /llms.txt differs from the local index" });
+        }
+      }
+    } catch {
+      unchecked.push({ check: "discovery-integrity", path: "/llms.txt", reason: "request could not be completed; URL and error details omitted" });
+    }
+  } else {
+    unchecked.push({ check: "discovery-integrity", path: "/llms.txt", reason: "published /llms.txt requires --server" });
   }
 
   if (config.output.markdownDir) {
@@ -284,6 +341,10 @@ export async function runValidate(opts: ValidateOptions): Promise<ValidateResult
   }
 
   return { failures, unchecked, records: toValidationRecords(failures, unchecked), checkedGeneratedFiles: generatedFiles.length, checkedDiscoveryLinks };
+}
+
+function isLlmsTxtFormat(content: string): boolean {
+  return /^\uFEFF?# [^\r\n\s][^\r\n]*\r?\n?/.test(content);
 }
 
 const VALIDATION_CHECKS = ["route-parity", "discovery-integrity", "ownership-safety", "drift", "route-reachability", "catalog-destination", "capability-truthfulness"] as const;

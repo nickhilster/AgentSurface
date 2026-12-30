@@ -70,6 +70,9 @@ Add `llms.txt` and alternate discovery metadata only after the target representa
 ### 6. Validate
 
 Run route parity, content fidelity, discovery integrity, ownership safety, and drift checks.
+For a built preview, request `/llms.txt` at the site root and follow its local links.
+Verify that Markdown targets are public files and that the server does not return an
+HTML fallback or an error for the index.
 
 ### 7. Change the source repo
 
