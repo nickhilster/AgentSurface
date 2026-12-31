@@ -52,6 +52,8 @@ agentsurface-mcp
 
 The CLI currently provides repository initialization, inspection, generation, validation, and a non-mutating output preview with `diff`. Validation emits text and JSON reports. These capabilities are foundations for the repo-to-site workflow; the CLI does not yet implement the complete tailored website transformation.
 
+Framework inspection covers Next.js App Router, Vite/static, and Astro page files. The Astro adapter inventories literal page routes with source provenance and detects a `<main>` boundary in the page or a directly imported layout. Dynamic Astro route templates remain unresolved: the adapter does not infer `getStaticPaths()` results, content collection slugs, or server-backed blog post URLs. A site owner or coding agent must verify those concrete URLs before publishing them in discovery output.
+
 For a website that uses AgentSurface's `llms.txt` projection, configure `output.dir` as the site's deployed public root. Generation writes `<output.dir>/llms.txt`; the built site must serve it at `/llms.txt`. Set `output.markdownDir` inside `output.dir` to publish Markdown mirrors. Without that setting, the index links to public HTML pages, since internal Markdown artifacts are not web URLs. Run `validate --server <preview-url>` against a built preview to check the published index and its local links. See the [Lighthouse `llms.txt` audit](https://developer.chrome.com/docs/lighthouse/agentic-browsing/llms-txt) and the [format proposal](https://llmstxt.org/).
 
 The optional GitHub Actions workflow ([CI guide](docs/CI.md)) validates repositories without a live site and enables preview-server checks only when an explicit URL is configured.

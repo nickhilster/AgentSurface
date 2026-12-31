@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { loadConfig } from "../config.js";
 import { NextAppRouterAdapter } from "../adapters/nextAppRouter.js";
 import { ViteStaticAdapter } from "../adapters/viteStatic.js";
+import { AstroAdapter } from "../adapters/astro.js";
 import { inspectCatalogs } from "../catalog/providers/openApiCatalogProvider.js";
 import { MODEL_VERSION, writeModelMeta } from "../lib/modelVersion.js";
 import type { CanonicalSiteModel, FrameworkAdapter, ProductRecord, ProvenanceRecord, RouteRecord } from "../types/model.js";
@@ -11,7 +12,7 @@ export interface InspectOptions {
   repoRoot: string;
 }
 
-const ADAPTERS: FrameworkAdapter[] = [new NextAppRouterAdapter(), new ViteStaticAdapter()];
+const ADAPTERS: FrameworkAdapter[] = [new NextAppRouterAdapter(), new ViteStaticAdapter(), new AstroAdapter()];
 
 export async function runInspect(opts: InspectOptions): Promise<CanonicalSiteModel> {
   const config = loadConfig(opts.repoRoot);
